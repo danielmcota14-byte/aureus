@@ -1,33 +1,29 @@
-# CookieScript Golem WASM
+# CookieScript — Provider Golem WASM
 
-## Arquitetura implementada
+O painel principal do CookieScript é o Golem (`/`). A IDE original permanece em `/ide`.
 
-- **Render Starter:** hospeda a interface CookieScript e o painel `/golem`. O Provider fica desativado nesse serviço web.
-- **Worker Provider WASM:** roda em uma máquina Linux x86-64 separada, com os componentes oficiais Golem/Yagna e o runtime Wasmtime.
-- **Modo WASM-only experimental:** o projeto seleciona o ExeUnit `wasmtime` e tenta desativar `vm`. Isso controla o runtime de payload, mas não remove os pré-requisitos gerais do Provider.
-- **Pagamentos:** o script seleciona `mainnet`; isso não garante tarefas nem ganhos. O Provider só recebe GLM se houver acordo com solicitantes e tarefas concluídas.
+## Integração do Provider
 
-## Instalação do Provider WASM (Linux x86-64)
-
-1. Copie esta pasta para uma máquina Linux x86-64 que você controla.
-2. Execute `chmod +x install_golem_wasm.sh start_golem_wasm.sh`.
-3. Execute `./install_golem_wasm.sh`. O instalador oficial pode solicitar configuração inicial.
-4. Confira `golemsp status` e os logs. O log precisa indicar `wasmtime` ExeUnit adicionado ao registro e rede `mainnet`.
-5. Para iniciar novamente depois, execute `./start_golem_wasm.sh`.
-
-O instalador usa o instalador oficial `https://join.golem.network/as-provider` e a CLI oficial. Não baixa binários de terceiros. Ele não grava nem pede que você compartilhe chaves privadas. Proteja a identidade e a carteira criadas pelo Yagna.
+- O CookieScript chama o **Provider oficial Golem/Yagna**; não implementa um protocolo falso.
+- O Provider publica uma oferta baseada no ExeUnit `wasmtime` e executa workloads WebAssembly/WASI recebidos da rede.
+- O instalador oficial é iniciado pelo botão **Instalar / configurar WASM** no painel.
+- A configuração ativa um preset Wasmtime e desativa ofertas de outros runtimes. O botão **Iniciar Provider** inicia o processo oficial.
+- O serviço usa `YA_PAYMENT_NETWORK_GROUP=mainnet`. Isso não garante que a rede envie tarefas nem que exista pagamento.
+- O painel lê `golemsp status` e os logs. Saldo e tarefas aparecem como `N/D` se a CLI não fornecer os campos; não são estimados.
 
 ## Render
 
-O Blueprint hospeda o painel web e mantém `GOLEM_PROVIDER_ENABLED=false`. O diagnóstico observado no Render (`render=true`, `kvm_device=false`) significa que o Provider oficial não pode ser iniciado nesse serviço. A documentação atual da Golem exige Linux x86-64 com virtualização aninhada e acesso a `/dev/kvm`; a existência do ExeUnit Wasmtime não elimina esse requisito geral. O instalador e o inicializador agora verificam `/dev/kvm` e encerram com uma mensagem explícita em vez de tentar iniciar um Provider que não atende aos pré-requisitos. O painel pode continuar hospedado no Render, mas o Provider real precisa rodar em um host compatível.
+O `render.yaml` configura o serviço web no plano Standard, mantém os dados do Provider em `/var/data/golem-home` e inicia a aplicação por `start_render.sh`. O botão de instalação executa `install_golem_wasm.sh`, que utiliza o instalador oficial `https://join.golem.network/as-provider` e valida o ExeUnit Wasmtime antes de ativar a oferta.
 
-## Verificação e honestidade do painel
+A primeira instalação pode levar alguns minutos. Se falhar, consulte **Log de instalação do Provider oficial** no painel. A identidade local do Provider e os dados de configuração ficam no disco persistente. Não compartilhe arquivos de identidade, chaves ou credenciais.
 
-`GET /api/golem/status` mostra estado local, registro de ExeUnits e saída real de `golemsp status`. Não estima tarefas ou saldo. `POST /api/golem/start` só inicia quando habilitado, quando Wasmtime está registrado e quando `/dev/kvm` está disponível. Nenhuma tarefa ou pagamento é fabricado.
+## Endpoints
 
-## Referências oficiais
+- `GET /api/golem/status` — estado, ExeUnit, preset ativo, status oficial e logs.
+- `POST /api/golem/install` — inicia a instalação/configuração oficial.
+- `POST /api/golem/start` — inicia somente após validar Wasmtime e uma oferta Wasmtime ativa.
+- `POST /api/golem/stop` — solicita parada pelo comando oficial.
 
-- Provider architecture: https://docs.golem.network/docs/golem/overview/provider
-- Provider installation: https://docs.golem.network/docs/providers/provider-installation
-- WASI runtime (Wasmtime): https://github.com/golemfactory/ya-runtime-wasi
-- Provider logs: https://docs.golem.network/docs/providers/understanding-logs
+## Nota sobre o funcionamento
+
+Isto não é mineração de blocos. O Provider disponibiliza capacidade computacional e executa tarefas WebAssembly solicitadas por usuários da rede Golem. GLM só aparece quando houver trabalho aceito/concluído e pagamento reconhecido pela rede.

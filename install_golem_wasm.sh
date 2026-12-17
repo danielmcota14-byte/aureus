@@ -1,73 +1,73 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Instala os componentes oficiais Golem e configura o Provider para WASM/Wasmtime.
-# Execute em Linux x86-64. Não execute este script no serviço web do Render.
-
-if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "ERRO: o instalador do Provider deve ser executado em Linux." >&2; exit 1
-fi
-ARCH="$(uname -m)"
-if [[ "$ARCH" != "x86_64" && "$ARCH" != "amd64" ]]; then
-  echo "ERRO: arquitetura não suportada pelo Provider: $ARCH" >&2; exit 1
-fi
-
-# A documentação atual do Provider exige que o host exponha /dev/kvm.
-# O runtime Wasmtime executa payloads WASM, mas não elimina esse pré-requisito
-# geral do agente Provider. Não instalar/configurar um nó que não poderá iniciar.
-if [[ ! -e /dev/kvm ]]; then
-  echo "ERRO: /dev/kvm não está disponível neste host." >&2
-  echo "A documentação oficial do Golem Provider exige acesso a KVM, mesmo que o runtime de tarefas selecionado seja Wasmtime." >&2
-  echo "Este ambiente não pode ser habilitado como Provider Golem com segurança." >&2
-  exit 2
-fi
-
-command -v curl >/dev/null || { echo "ERRO: curl é necessário." >&2; exit 1; }
+# Instala o Provider oficial e publica somente uma oferta baseada no ExeUnit Wasmtime.
+# Não implementa protocolo Golem e não simula tarefas ou pagamentos.
 export PATH="$HOME/.local/bin:$PATH"
+export YA_PAYMENT_NETWORK_GROUP=mainnet
 
-if ! command -v golemsp >/dev/null 2>&1; then
-  echo "Instalando os componentes oficiais Golem Provider..."
-  curl -fsSL https://join.golem.network/as-provider | bash
+if [[ "$(uname -s)" != Linux ]]; then
+  echo "ERRO: o Provider oficial requer Linux." >&2; exit 1
+fi
+if [[ "$(uname -m)" != x86_64 && "$(uname -m)" != amd64 ]]; then
+  echo "ERRO: arquitetura incompatível: $(uname -m)" >&2; exit 1
+fi
+command -v curl >/dev/null || { echo "ERRO: curl não está disponível." >&2; exit 1; }
+
+if ! command -v golemsp >/dev/null 2>&1 || ! command -v ya-provider >/dev/null 2>&1; then
+  echo "Baixando o instalador oficial Golem Provider..."
+  installer="$(mktemp)"
+  trap 'rm -f "$installer"' EXIT
+  curl -fsSL https://join.golem.network/as-provider -o "$installer"
+  # Respostas vazias preservam os padrões do instalador oficial (incluindo carteira local).
+  printf '\n\n\n\n\n\n' | bash "$installer"
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
-command -v golemsp >/dev/null 2>&1 || { echo "ERRO: golemsp não foi instalado." >&2; exit 1; }
-command -v ya-provider >/dev/null 2>&1 || { echo "ERRO: ya-provider não foi instalado." >&2; exit 1; }
+command -v golemsp >/dev/null 2>&1 || { echo "ERRO: golemsp não foi instalado; veja o log acima." >&2; exit 1; }
+command -v ya-provider >/dev/null 2>&1 || { echo "ERRO: ya-provider não foi instalado; veja o log acima." >&2; exit 1; }
 
-# Ativa o preset WASM e desativa VM. Falha se a CLI instalada não oferecer os comandos.
-PRESET_HELP="$(ya-provider preset --help 2>&1 || true)"
-if ! grep -qi 'activate' <<<"$PRESET_HELP" || ! grep -qi 'deactivate' <<<"$PRESET_HELP"; then
-  echo "ERRO: esta versão do ya-provider não expõe os comandos de preset esperados." >&2
-  echo "$PRESET_HELP" >&2; exit 1
+EXEUNITS="$(ya-provider exe-unit list 2>&1)" || { echo "$EXEUNITS"; exit 1; }
+grep -qi wasmtime <<<"$EXEUNITS" || { echo "ERRO: o instalador não registrou o ExeUnit Wasmtime."; echo "$EXEUNITS"; exit 1; }
+
+echo "ExeUnit Wasmtime detectado. Configurando preset de oferta..."
+PRESETS="$(ya-provider preset list 2>&1)" || { echo "$PRESETS"; exit 1; }
+WASM_PRESET="$(awk -F: '
+  /^Name:/ { n=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", n) }
+  /^ExeUnit:/ { e=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", e); if (tolower(e)=="wasmtime" && n!="") { print n; exit } }
+' <<<"$PRESETS")"
+
+if [[ -z "$WASM_PRESET" ]]; then
+  WASM_PRESET="cookiescript-wasm"
+  echo "Criando preset $WASM_PRESET..."
+  ya-provider preset create --no-interactive --preset-name "$WASM_PRESET" \
+    --exe-unit wasmtime --pricing linear \
+    --price Duration=0.0000013889 CPU=0.0000069444 "Init price"=0
 fi
 
-echo "Ativando preset Wasmtime..."
-ya-provider preset activate wasmtime
-echo "Desativando preset VM..."
-ya-provider preset deactivate vm
+# Desativa ofertas de outros runtimes e ativa a oferta WASM.
+while IFS='|' read -r name exe; do
+  [[ -n "$name" ]] || continue
+  if [[ "${exe,,}" != "wasmtime" ]]; then
+    echo "Desativando preset não-WASM: $name"
+    ya-provider preset deactivate "$name" || true
+  fi
+done < <(awk -F: '
+  /^Name:/ { n=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", n) }
+  /^ExeUnit:/ { e=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", e); if (n!="") { print n "|" e; n="" } }
+' <<<"$PRESETS")
 
-# Mainnet: pagamentos reais, caso tarefas sejam aceitas e concluídas.
-mkdir -p "$HOME/.config"
-PROFILE="$HOME/.profile"
-if ! grep -q 'YA_PAYMENT_NETWORK_GROUP=mainnet' "$PROFILE" 2>/dev/null; then
-  printf '\n# Golem Provider: rede de pagamentos\nexport YA_PAYMENT_NETWORK_GROUP=mainnet\n' >> "$PROFILE"
+ACTIVE_BEFORE="$(ya-provider preset active 2>&1)" || { echo "$ACTIVE_BEFORE"; exit 1; }
+if ! grep -Fq "$WASM_PRESET" <<<"$ACTIVE_BEFORE"; then
+  echo "Ativando oferta $WASM_PRESET..."
+  ya-provider preset activate "$WASM_PRESET"
+else
+  echo "Oferta $WASM_PRESET já está ativa."
 fi
-export YA_PAYMENT_NETWORK_GROUP=mainnet
+ACTIVE="$(ya-provider preset active 2>&1)" || { echo "$ACTIVE"; exit 1; }
+grep -qi wasmtime <<<"$ACTIVE" || { echo "ERRO: preset Wasmtime não aparece entre os ativos."; echo "$ACTIVE"; exit 1; }
 
-# Exige prova do runtime no registro antes de iniciar.
-EXEUNITS="$(ya-provider exe-unit list 2>&1)"
-if ! grep -qi wasmtime <<<"$EXEUNITS"; then
-  echo "ERRO: ExeUnit wasmtime não aparece no registro. Provider não iniciado." >&2
-  echo "$EXEUNITS" >&2; exit 1
-fi
-if grep -Eiq 'Name:[[:space:]]*vm([[:space:]]|$)' <<<"$EXEUNITS"; then
-  echo "ERRO: ExeUnit VM continua registrado; não será iniciado em modo WASM-only." >&2
-  echo "$EXEUNITS" >&2; exit 1
-fi
-
-echo
-echo "Provider WASM configurado. Runtime detectado:"
-echo "$EXEUNITS"
-echo
-echo "Iniciando Provider oficial na mainnet. A aceitação de tarefas e pagamentos não é garantida."
-exec golemsp run --no-interactive
+echo "Configuração WASM concluída."
+echo "Rede de pagamentos: $YA_PAYMENT_NETWORK_GROUP"
+echo "Preset ativo: $WASM_PRESET"
+echo "O Provider será iniciado pelo painel após a instalação."

@@ -23,20 +23,21 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#09090c;border:1px so
 <body><main>
 <header class="top"><div class="brand">🍪 CookieScript <span style="color:#777">/</span> Golem WASM</div><div class="tag">WASM · WASI · Wasmtime</div></header>
 <h1>Golem <span style="color:var(--orange)">Provider</span></h1>
-<p class="sub">Painel operacional integrado ao CookieScript. O painel consulta os binários reais do Golem; não gera tarefas, status de rede ou ganhos fictícios.</p>
+<p class="sub">O Provider oficial recebe demandas da rede e executa os trabalhos no ExeUnit Wasmtime. O painel acompanha o processo, as ofertas e os dados reais retornados pelo Golem — sem tarefas ou ganhos simulados.</p>
 <div id="state" class="status"><span class="dot"></span>Consultando ambiente…</div>
 <div class="grid">
 <section class="card"><div class="label">CPU do host</div><div class="value" id="cpu">—</div></section>
 <section class="card"><div class="label">Memória do host</div><div class="value" id="mem">—</div></section>
 <section class="card"><div class="label">Processo Provider</div><div class="value" id="proc">—</div></section>
 <section class="card"><div class="label">Runtime Wasmtime</div><div class="value" id="runtime">—</div></section>
-<section class="card"><div class="label">Ganhos GLM</div><div class="value" id="glm">N/D</div><p class="note" id="glmnote">Sem fonte confirmada.</p></section>
+<section class="card"><div class="label">Saldo GLM</div><div class="value" id="glm">N/D</div><p class="note" id="glmnote">Sem fonte confirmada.</p></section>
 <section class="card"><div class="label">Tarefas ativas</div><div class="value" id="tasks">N/D</div></section>
-<section class="card wide warning"><h2 id="msgtitle">Verificação do ambiente</h2><p class="note" id="message">Carregando diagnóstico…</p><p class="note" id="platform"></p><div class="actions"><button id="start">Iniciar Provider</button><button class="secondary" id="stop">Interromper</button><button class="secondary" id="refresh">Atualizar</button></div></section>
+<section class="card wide warning"><h2 id="msgtitle">Verificação do ambiente</h2><p class="note" id="message">Carregando diagnóstico…</p><p class="note" id="platform"></p><div class="actions"><button id="install">Instalar / configurar WASM</button><button id="start">Iniciar Provider</button><button class="secondary" id="stop">Interromper</button><button class="secondary" id="refresh">Atualizar</button></div></section>
+<section class="card wide"><div class="label">Log de instalação do Provider oficial</div><pre id="installLogs">Aguardando instalação.</pre></section>
 <section class="card wide"><div class="label">Logs reais do processo</div><pre id="logs">Nenhum log disponível.</pre><p class="note">Os logs são armazenados no disco persistente configurado pelo Render quando o Provider é executado.</p></section>
 <section class="card wide"><div class="label">Diagnóstico do ExeUnit</div><pre id="runtimeReport">Aguardando…</pre></section>
 </div>
-<p class="note"><a href="/">Voltar ao CookieScript</a> · Este painel não substitui o Provider oficial nem implementa protocolo próprio.</p>
+<p class="note"><a href="/ide">Abrir IDE original do CookieScript</a> · O processamento é feito pelo Provider oficial e pelo ExeUnit Wasmtime.</p>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -50,15 +51,19 @@ async function refresh(){
   $('glm').textContent=d.glm_earnings==null?'N/D':d.glm_earnings+' GLM';
   $('glmnote').textContent=d.glm_earnings_note||'';
   $('tasks').textContent=d.tasks==null?'N/D':d.tasks;
+  $('tasks').title=d.tasks_processed==null?'Total processado: N/D':'Total processado: '+d.tasks_processed;
   $('message').textContent=d.message||'';
   $('platform').textContent='Host: '+JSON.stringify(d.platform||{});
   $('logs').textContent=d.logs||'Nenhum log disponível.';
+  $('installLogs').textContent=d.install_logs||'Nenhum log de instalação.';
   $('runtimeReport').textContent=JSON.stringify(d.runtime_report||{},null,2);
-  $('start').disabled=d.state!=='ready'&&d.state!=='disabled';
+  $('install').disabled=d.install_running;
+  $('start').disabled=d.state!=='ready';
   $('stop').disabled=!d.process_running;
  }catch(e){$('message').textContent='Falha ao consultar o serviço: '+e}
 }
 async function action(which){const b=$(which);b.disabled=true;try{const r=await fetch('/api/golem/'+which,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();$('message').textContent=d.message||d.error||'Operação concluída';}catch(e){$('message').textContent=String(e)}await refresh()}
+$('install').onclick=()=>{if(confirm('Instalar o Provider oficial Golem e configurar a oferta Wasmtime na mainnet? A configuração padrão pode criar uma carteira local do Provider.'))action('install')};
 $('start').onclick=()=>action('start');$('stop').onclick=()=>action('stop');$('refresh').onclick=refresh;
 refresh();setInterval(refresh,5000);
 </script></body></html>

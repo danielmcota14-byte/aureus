@@ -168,8 +168,10 @@ class CookieIDEHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 self.send_json({'state': 'error', 'message': str(e)}, 500)
             return
-        if path == '/golem':
+        if path in ('/', '', '/golem'):
             self.path = '/golem.html'
+        elif path == '/ide':
+            self.path = '/index1.html' if (BASE_DIR / 'index1.html').exists() else '/index.html'
         if path == '/api/queue/status':
             self.send_json(ADMISSION.stats() if ADMISSION else {'active': 0, 'waiting': 0, 'limit': 0})
             return
@@ -178,8 +180,6 @@ class CookieIDEHandler(SimpleHTTPRequestHandler):
                             'endpoints': {'chat': 'POST /api/v1/chat', 'providers': 'POST /api/providers',
                                           'clear_session': 'POST /api/session/clear'}})
             return
-        if path in ('/', ''):
-            self.path = '/index1.html' if (BASE_DIR / 'index1.html').exists() else '/index.html'
         elif path.startswith('/api/'):
             self.send_json({'error': 'Método não suportado'}, 405)
             return
@@ -205,10 +205,15 @@ class CookieIDEHandler(SimpleHTTPRequestHandler):
                 self.send_json({'success': False, 'error': 'Origem não permitida para esta rota.'}, 403)
                 return
 
-        if path in ('/api/golem/start', '/api/golem/stop'):
+        if path in ('/api/golem/install', '/api/golem/start', '/api/golem/stop'):
             try:
                 import golem_wasm
-                result = golem_wasm.start() if path.endswith('/start') else golem_wasm.stop()
+                if path.endswith('/install'):
+                    result = golem_wasm.install()
+                elif path.endswith('/start'):
+                    result = golem_wasm.start()
+                else:
+                    result = golem_wasm.stop()
                 self.send_json(result, 200 if result.get('success') else 409)
             except Exception as e:
                 self.send_json({'success': False, 'error': str(e)}, 500)

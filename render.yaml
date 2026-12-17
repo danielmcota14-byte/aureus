@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: standard
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
-    startCommand: python cookie_ide_app.py
+    startCommand: bash start_render.sh
     healthCheckPath: /health
     disk:
       name: cookiescript-data
@@ -17,9 +17,13 @@ services:
         value: 10000
       - key: COOKIE_DATA_DIR
         value: /var/data
+      - key: GOLEM_HOME
+        value: /var/data/golem-home
+      - key: YA_PAYMENT_NETWORK_GROUP
+        value: mainnet
       - key: DISABLE_LOCAL_AI
         value: "1"
       - key: GOLEM_PROVIDER_ENABLED
-        value: "false"
+        value: "true"
       - key: GOLEM_RUNTIME_NAME
         value: wasmtime
