@@ -19,8 +19,15 @@ if ! command -v golemsp >/dev/null 2>&1 || ! command -v ya-provider >/dev/null 2
   installer="$(mktemp)"
   trap 'rm -f "$installer"' EXIT
   curl -fsSL https://join.golem.network/as-provider -o "$installer"
-  # Respostas vazias preservam os padrões do instalador oficial (incluindo carteira local).
-  printf '\n\n\n\n\n\n' | bash "$installer"
+  # O instalador oficial usa `read` ligado a um terminal. O painel inicia
+  # processos sem TTY (stdin=DEVNULL), então o pipe simples causa:
+  # "read: read error: 2: Bad file descriptor". `script` fornece um pseudo-TTY
+  # e encaminha as respostas vazias para manter os padrões do instalador.
+  if ! command -v script >/dev/null 2>&1; then
+    echo "ERRO: utilitário 'script' (util-linux) é necessário para executar o instalador oficial com TTY." >&2
+    exit 1
+  fi
+  printf '\n\n\n\n\n\n' | script -q -e -c "bash \"$installer\"" /dev/null
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
