@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: cookiescript-golem-wasm
+    runtime: python
+    plan: starter
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: python cookie_ide_app.py
+    healthCheckPath: /health
+    disk:
+      name: cookiescript-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: PORT
+        value: 10000
+      - key: COOKIE_DATA_DIR
+        value: /var/data
+      - key: DISABLE_LOCAL_AI
+        value: "1"
+      - key: GOLEM_PROVIDER_ENABLED
+        value: "false"
+      - key: GOLEM_RUNTIME_NAME
+        value: wasmtime

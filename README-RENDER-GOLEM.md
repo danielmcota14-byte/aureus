@@ -1,0 +1,33 @@
+# CookieScript Golem WASM
+
+## Arquitetura implementada
+
+- **Render Starter:** hospeda a interface CookieScript e o painel `/golem`. O Provider fica desativado nesse serviço web.
+- **Worker Provider WASM:** roda em uma máquina Linux x86-64 separada, com os componentes oficiais Golem/Yagna e o runtime Wasmtime.
+- **Modo WASM-only:** `install_golem_wasm.sh` ativa o preset `wasmtime`, desativa `vm`, verifica o registro dos ExeUnits e só então inicia `golemsp`. O script falha fechado se não conseguir provar que apenas Wasmtime está registrado.
+- **Pagamentos:** o script seleciona `mainnet`; isso não garante tarefas nem ganhos. O Provider só recebe GLM se houver acordo com solicitantes e tarefas concluídas.
+
+## Instalação do Provider WASM (Linux x86-64)
+
+1. Copie esta pasta para uma máquina Linux x86-64 que você controla.
+2. Execute `chmod +x install_golem_wasm.sh start_golem_wasm.sh`.
+3. Execute `./install_golem_wasm.sh`. O instalador oficial pode solicitar configuração inicial.
+4. Confira `golemsp status` e os logs. O log precisa indicar `wasmtime` ExeUnit adicionado ao registro e rede `mainnet`.
+5. Para iniciar novamente depois, execute `./start_golem_wasm.sh`.
+
+O instalador usa o instalador oficial `https://join.golem.network/as-provider` e a CLI oficial. Não baixa binários de terceiros. Ele não grava nem pede que você compartilhe chaves privadas. Proteja a identidade e a carteira criadas pelo Yagna.
+
+## Render
+
+O Blueprint continua hospedando somente o painel web e mantém `GOLEM_PROVIDER_ENABLED=false`. Render Web Service não deve ser confundido com um Provider Golem; a documentação do Provider exige plataforma Linux x86-64 e lista virtualização aninhada/KVM como requisito geral. A documentação também confirma a existência do runtime WASM, mas não garante que o plano Render execute um Provider WASM-only ou ofereça a conectividade de rede necessária. Portanto, o script de Provider é separado do deploy web.
+
+## Verificação e honestidade do painel
+
+`GET /api/golem/status` mostra estado local, registro de ExeUnits e saída real de `golemsp status`. Não estima tarefas ou saldo. `POST /api/golem/start` só inicia quando habilitado e quando a verificação WASM-only passa. Nenhuma tarefa ou pagamento é fabricado.
+
+## Referências oficiais
+
+- Provider architecture: https://docs.golem.network/docs/golem/overview/provider
+- Provider installation: https://docs.golem.network/docs/providers/provider-installation
+- WASI runtime (Wasmtime): https://github.com/golemfactory/ya-runtime-wasi
+- Provider logs: https://docs.golem.network/docs/providers/understanding-logs
