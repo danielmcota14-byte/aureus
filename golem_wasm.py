@@ -126,6 +126,31 @@ def _golem_processes():
     return found
 
 
+def _kvm_available():
+    return os.access("/dev/kvm", os.R_OK | os.W_OK)
+
+
+def _disable_vm_without_kvm():
+    """Sem KVM, o teste do runtime VM falha e o ya-provider encerra, levando o Wasmtime junto.
+
+    Desativa só o VM (renomeia o descritor; é reversível) e suas ofertas."""
+    home, _ = _path_env()
+    descriptor = home / ".local" / "lib" / "yagna" / "plugins" / "ya-runtime-vm.json"
+    disabled = descriptor.with_name(descriptor.name + ".disabled")
+    if _kvm_available():
+        if disabled.exists() and not descriptor.exists():
+            disabled.rename(descriptor)
+        return
+    binary = _binary("ya-provider")
+    listing = _run([binary, "preset", "list"]).get("stdout") or ""
+    active = (_run([binary, "preset", "active"]).get("stdout") or "").split()
+    for name, exe in re.findall(r"^Name:\s*(\S+)\s*\nExeUnit:\s*(\S+)", listing, re.M):
+        if exe.lower().startswith("vm") and name in active:
+            _run([binary, "preset", "deactivate", name])
+    if descriptor.exists():
+        descriptor.replace(disabled)
+
+
 def _provider_process():
     global _PROCESS, _LAST_ERROR
     if _PROCESS is not None:
@@ -363,6 +388,7 @@ def start():
             detail = settings.get("stderr") or settings.get("stdout") or settings.get("error") or ""
             return {"success": False, "error": "Configuração do Provider inválida: " + detail[-600:]}
         # 3 e 4. Wasmtime e preset
+        _disable_vm_without_kvm()
         ok, report, message = _wasm_offer_gate()
         if not ok:
             return {"success": False, "error": message, "runtime_report": report}
@@ -390,9 +416,16 @@ def start():
             return {"success": True, "pid": _PROCESS.pid,
                     "message": "Processo golemsp iniciado. Aguarde o estado 'running' e confira a conexão com a rede."}
         _PROCESS = None
-        _LAST_ERROR = f"O Provider encerrou logo após iniciar (código {code}). " + _logs(lines=8)
+        _LAST_ERROR = f"O Provider encerrou logo após iniciar (código {code}). " + _error_lines()
         _stop_processes()
         return {"success": False, "error": _LAST_ERROR}
+
+
+def _error_lines():
+    """Linhas do último início que explicam a falha, e não só o desligamento."""
+    last_run = _logs(lines=2000).split("Iniciando Provider Golem")[-1].splitlines()
+    wanted = [l for l in last_run if re.search(r"ERROR|test failed|Could not|^error", l, re.I)]
+    return "\n".join((wanted or last_run)[:8])
 
 
 def stop():
