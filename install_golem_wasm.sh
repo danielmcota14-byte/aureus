@@ -12,6 +12,16 @@ if [[ "$ARCH" != "x86_64" && "$ARCH" != "amd64" ]]; then
   echo "ERRO: arquitetura não suportada pelo Provider: $ARCH" >&2; exit 1
 fi
 
+# A documentação atual do Provider exige que o host exponha /dev/kvm.
+# O runtime Wasmtime executa payloads WASM, mas não elimina esse pré-requisito
+# geral do agente Provider. Não instalar/configurar um nó que não poderá iniciar.
+if [[ ! -e /dev/kvm ]]; then
+  echo "ERRO: /dev/kvm não está disponível neste host." >&2
+  echo "A documentação oficial do Golem Provider exige acesso a KVM, mesmo que o runtime de tarefas selecionado seja Wasmtime." >&2
+  echo "Este ambiente não pode ser habilitado como Provider Golem com segurança." >&2
+  exit 2
+fi
+
 command -v curl >/dev/null || { echo "ERRO: curl é necessário." >&2; exit 1; }
 export PATH="$HOME/.local/bin:$PATH"
 

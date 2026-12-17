@@ -89,6 +89,9 @@ def status():
     elif not enabled:
         state = "disabled"
         message = "Provider desativado por configuração. Nenhuma tarefa ou ganho é simulado."
+    elif not platform_info["kvm_device"]:
+        state = "missing_kvm"
+        message = "O host não expõe /dev/kvm. A documentação oficial exige KVM para o Provider; selecionar Wasmtime não remove esse requisito geral. O painel continua disponível, mas o Provider não será iniciado neste host."
     elif not golemsp:
         state = "missing_golemsp"
         message = "Instale os componentes oficiais Golem Provider antes de habilitar o serviço."
@@ -131,6 +134,8 @@ def start():
         current = status()
         if current["state"] == "unsupported_host":
             return {"success": False, "error": current["message"]}
+        if current["state"] == "missing_kvm":
+            return {"success": False, "error": current["message"], "platform": current["platform"]}
         if not shutil.which("golemsp"):
             return {"success": False, "error": "golemsp não está instalado."}
         ok, report, message = _runtime_gate()
