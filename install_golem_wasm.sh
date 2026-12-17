@@ -19,15 +19,21 @@ if ! command -v golemsp >/dev/null 2>&1 || ! command -v ya-provider >/dev/null 2
   installer="$(mktemp)"
   trap 'rm -f "$installer"' EXIT
   curl -fsSL https://join.golem.network/as-provider -o "$installer"
-  # O instalador oficial usa `read` ligado a um terminal. O painel inicia
-  # processos sem TTY (stdin=DEVNULL), então o pipe simples causa:
-  # "read: read error: 2: Bad file descriptor". `script` fornece um pseudo-TTY
-  # e encaminha as respostas vazias para manter os padrões do instalador.
+  # O instalador oficial exige aceite explícito dos termos. Para evitar
+  # aceitar condições legais sem autorização, o painel só prossegue quando
+  # GOLEM_ACCEPT_TERMS=yes tiver sido configurado pelo usuário.
+  if [[ "${GOLEM_ACCEPT_TERMS:-}" != "yes" ]]; then
+    echo "ERRO: leia os termos do Golem e, se concordar, configure GOLEM_ACCEPT_TERMS=yes antes de instalar." >&2
+    exit 1
+  fi
+  # O instalador usa read ligado a um terminal; `script` fornece pseudo-TTY.
   if ! command -v script >/dev/null 2>&1; then
     echo "ERRO: utilitário 'script' (util-linux) é necessário para executar o instalador oficial com TTY." >&2
     exit 1
   fi
-  printf '\n\n\n\n\n\n' | script -q -e -c "bash \"$installer\"" /dev/null
+  # Primeiro responde yes ao aceite; as linhas seguintes deixam as demais
+  # perguntas opcionais usarem seus valores padrão.
+  printf 'yes\n\n\n\n\n\n' | script -q -e -c "bash \"$installer\"" /dev/null
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
