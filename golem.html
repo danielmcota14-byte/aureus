@@ -32,7 +32,8 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#09090c;border:1px so
 <section class="card"><div class="label">Runtime Wasmtime</div><div class="value" id="runtime">—</div></section>
 <section class="card"><div class="label">Saldo GLM</div><div class="value" id="glm">N/D</div><p class="note" id="glmnote">Sem fonte confirmada.</p></section>
 <section class="card"><div class="label">Tarefas ativas</div><div class="value" id="tasks">N/D</div></section>
-<section class="card wide warning"><h2 id="msgtitle">Verificação do ambiente</h2><p class="note" id="message">Carregando diagnóstico…</p><p class="note" id="platform"></p><div class="actions"><button id="install">Instalar / configurar WASM</button><button id="start">Ativar Provider</button><button class="secondary" id="stop">Interromper</button><button class="secondary" id="refresh">Atualizar</button></div></section>
+<section class="card"><div class="label">Conexão com a rede</div><div class="value" id="net">N/D</div><p class="note" id="netnote"></p></section>
+<section class="card wide warning"><h2 id="msgtitle">Verificação do ambiente</h2><p class="note" id="message">Carregando diagnóstico…</p><p class="note" id="platform"></p><p class="note" id="result" role="status"></p><div class="actions"><button id="install">Instalar / configurar WASM</button><button id="start">Ativar Provider</button><button class="secondary" id="stop">Interromper</button><button class="secondary" id="refresh">Atualizar</button></div></section>
 <section class="card wide">
 <div class="label">Carteira de recebimento</div>
 <p class="note">Informe somente o endereço público da sua carteira Ethereum. Nunca cole chave privada ou frase-semente aqui.</p>
@@ -49,7 +50,9 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#09090c;border:1px so
 </main>
 <script>
 const $=id=>document.getElementById(id);
+let busy=false,loading=false;
 async function refresh(){
+ if(loading)return;loading=true;
  try{
   const r=await fetch('/api/golem/status',{cache:'no-store'}),d=await r.json();
   $('state').innerHTML='<span class="dot"></span>'+d.state;
@@ -65,13 +68,15 @@ async function refresh(){
   $('logs').textContent=d.logs||'Nenhum log disponível.';
   $('installLogs').textContent=d.install_logs||'Nenhum log de instalação.';
   $('runtimeReport').textContent=JSON.stringify(d.runtime_report||{},null,2);
-  $('install').disabled=d.install_running;
+  $('install').disabled=busy||d.state==='installing';
+  $('net').textContent=d.network?.label||'N/D';$('netnote').textContent=d.network?.detail||'';
   $('walletCurrent').textContent='Endereço configurado: '+(d.wallet_address||'não configurado / não identificado');
-  $('start').disabled=d.install_running;
-  $('stop').disabled=!d.process_running;
+  $('start').disabled=busy||d.process_running;
+  $('stop').disabled=busy||!d.process_running;
  }catch(e){$('message').textContent='Falha ao consultar o serviço: '+e}
+ finally{loading=false}
 }
-async function action(which){const b=$(which);b.disabled=true;try{const r=await fetch('/api/golem/'+which,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();$('message').textContent=d.message||d.error||'Operação concluída';}catch(e){$('message').textContent=String(e)}await refresh()}
+async function action(which){busy=true;['install','start','stop'].forEach(i=>$(i).disabled=true);$('result').textContent='Processando…';try{const r=await fetch('/api/golem/'+which,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();$('result').textContent=d.message||d.error||'Sem resposta do serviço.';}catch(e){$('result').textContent=String(e)}finally{busy=false}await refresh()}
 $('install').onclick=()=>{if(confirm('Instalar o Provider oficial Golem e configurar a oferta Wasmtime na mainnet? A configuração padrão pode criar uma carteira local do Provider.'))action('install')};
 $('start').onclick=()=>action('start');$('stop').onclick=()=>action('stop');$('refresh').onclick=refresh;
 $('saveWallet').onclick=async()=>{const address=$('walletAddress').value.trim();$('saveWallet').disabled=true;$('walletMessage').textContent='Salvando pela CLI oficial…';try{const r=await fetch('/api/golem/wallet',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address})});const d=await r.json();$('walletMessage').textContent=d.message||d.error||'Não foi possível configurar.';if(d.success)$('walletAddress').value='';}catch(e){$('walletMessage').textContent='Falha: '+e}finally{$('saveWallet').disabled=false;await refresh()}};

@@ -5,9 +5,11 @@ Este módulo não cria tarefas, não minera blocos e não inventa saldos.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -21,6 +23,7 @@ PID_FILE = GOLEM_DIR / "provider.pid"
 LOCK = threading.RLock()
 _PROCESS = None
 _INSTALL_PROCESS = None
+_LAST_ERROR = None  # encerramento inesperado do Provider
 
 
 def _path_env():
@@ -64,11 +67,16 @@ def _preset_report():
             "active": _run([binary, "preset", "active"])}
 
 
+def _has_wasmtime(report):
+    return bool(report.get("available") and report.get("returncode") == 0
+                and re.search(r"^\s*Name:\s*wasmtime\s*$", report.get("stdout") or "", re.I | re.M))
+
+
 def _wasm_offer_gate():
     report = _exeunit_report()
     if not report.get("available") or report.get("returncode") != 0:
         return False, report, "Não foi possível consultar os ExeUnits oficiais do Provider."
-    if "wasmtime" not in (report.get("stdout") or "").lower():
+    if not _has_wasmtime(report):
         return False, report, "O ExeUnit oficial Wasmtime não está instalado/registrado. Execute a instalação WASM."
     presets = _preset_report()
     listing = presets.get("list", {})
@@ -97,19 +105,77 @@ def _wasm_offer_gate():
     return True, {"exeunits": report, "presets": presets, "active_wasm_presets": sorted(active_names)}, "Preset Wasmtime ativo e ExeUnit registrado."
 
 
-def _provider_process():
-    global _PROCESS
-    if _PROCESS is not None and _PROCESS.poll() is None:
-        return _PROCESS
+def _golem_processes():
+    """Processos `run` do Golem deste usuário: {nome: [psutil.Process]}."""
+    found = {"golemsp": [], "ya-provider": [], "yagna": []}
     try:
         import psutil
-        for proc in psutil.process_iter(["pid", "cmdline"]):
-            cmd = " ".join(proc.info.get("cmdline") or []).lower()
-            if "golemsp" in cmd and "run" in cmd:
-                return proc
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        for proc in psutil.process_iter(["cmdline", "status", "uids"]):
+            cmd = proc.info.get("cmdline") or []
+            if not cmd or proc.info.get("status") == psutil.STATUS_ZOMBIE:
+                continue
+            uids = proc.info.get("uids")
+            if uid is not None and uids and uids.real != uid:
+                continue
+            name = os.path.basename(cmd[0])
+            if name in found and "run" in cmd[1:]:
+                found[name].append(proc)
     except Exception:
         pass
-    return None
+    return found
+
+
+def _provider_process():
+    global _PROCESS, _LAST_ERROR
+    if _PROCESS is not None:
+        code = _PROCESS.poll()
+        if code is None:
+            return _PROCESS
+        _LAST_ERROR = f"O Provider encerrou inesperadamente (código {code}). Veja os logs e tente novamente."
+        _PROCESS = None
+    running = _golem_processes()["golemsp"]
+    return running[0] if running else None
+
+
+def _kill_group(popen):
+    """Encerra um subprocesso iniciado com start_new_session e todos os filhos do grupo."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(popen.pid, sig)
+        except (OSError, AttributeError):
+            break
+        try:
+            popen.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def _stop_processes():
+    """Encerra golemsp, ya-provider e yagna (o yagna usa outro grupo de processos)."""
+    import psutil
+    procs = [p for group in _golem_processes().values() for p in group]
+    for p in list(procs):
+        try:
+            procs += p.children(recursive=True)
+        except psutil.Error:
+            pass
+    procs = list({p.pid: p for p in procs}.values())
+    for p in procs:
+        try:
+            p.terminate()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(procs, timeout=10)
+    for p in alive:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+    _, alive = psutil.wait_procs(alive, timeout=5)
+    if _PROCESS is not None:
+        _PROCESS.poll()
+    return [p.pid for p in alive]
 
 
 def _logs(path=LOG_FILE, lines=100):
@@ -121,20 +187,21 @@ def _logs(path=LOG_FILE, lines=100):
 
 
 def _wallet_from_settings():
-    binary = _binary("golemsp")
-    if not binary:
+    """Lê o endereço que a CLI oficial grava em ya-provider/globals.json.
+
+    `golemsp settings show` (0.18.2) não exibe a carteira."""
+    home, _ = _path_env()
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    try:
+        account = json.loads((data_home / "ya-provider" / "globals.json").read_text(encoding="utf-8")).get("account")
+    except (OSError, ValueError, AttributeError):
         return None
-    result = _run([binary, "settings", "show"], timeout=15)
-    if result.get("returncode") != 0:
-        return None
-    text = (result.get("stdout") or "") + "\n" + (result.get("stderr") or "")
-    match = re.search(r"(?:account|wallet(?: address)?)\s*[:=]\s*(0x[0-9a-fA-F]{40})", text, re.I)
-    return match.group(1) if match else None
+    return account if isinstance(account, str) and re.fullmatch(r"0x[0-9a-fA-F]{40}", account) else None
 
 
 def configure_wallet(address):
     """Configura somente o endereço público de recebimento via CLI oficial."""
-    if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address.strip()):
+    if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address.strip()) or int(address.strip(), 16) == 0:
         return {"success": False, "error": "Informe um endereço público Ethereum válido (0x + 40 caracteres hexadecimais)."}
     binary = _binary("golemsp")
     if not binary:
@@ -149,66 +216,101 @@ def configure_wallet(address):
     if result.get("returncode") != 0:
         return {"success": False, "error": "A CLI do Golem não conseguiu salvar o endereço.", "details": result}
     saved = _wallet_from_settings()
-    if saved and saved.lower() != address.lower():
+    if not saved or saved.lower() != address.lower():
         return {"success": False, "error": "A CLI não confirmou o endereço configurado."}
     restarted = None
     if was_running:
         restarted = start()
         if not restarted.get("success"):
-            return {"success": False, "error": "Endereço salvo, mas não foi possível reiniciar o Provider.", "wallet_address": saved or address, "restart": restarted}
+            return {"success": False, "error": "Endereço salvo, mas não foi possível reiniciar o Provider.", "wallet_address": saved, "restart": restarted}
     return {"success": True, "message": "Endereço público de recebimento configurado pela CLI oficial do Golem.",
-            "wallet_address": saved or address, "restarted": was_running, "restart": restarted}
+            "wallet_address": saved, "restarted": was_running, "restart": restarted}
+
+def _network_status(running):
+    """Consulta `yagna net status`. Só afirma conexão com endereço público ou sessão ativa."""
+    unknown = {"connected": None, "label": "N/D", "detail": "Disponível apenas com o Provider em execução."}
+    yagna = _binary("yagna")
+    if not running or not yagna:
+        return unknown
+    result = _run([yagna, "--json", "net", "status"], timeout=8)
+    text = result.get("stdout") or ""
+    match = re.search(r"^\{.*^\}", text, re.S | re.M) or re.search(r"\{.*\}", text, re.S)
+    try:
+        data = json.loads(match.group(0))
+        sessions = int(data.get("sessions") or 0)
+    except (AttributeError, ValueError, TypeError):
+        return {**unknown, "detail": (result.get("stderr") or result.get("error") or text or "Sem resposta.")[-500:]}
+    connected = bool(data.get("publicAddress")) or sessions > 0
+    return {"connected": connected, "label": "Conectado" if connected else "Não confirmada",
+            "detail": f"Sessões: {sessions} · Endereço público: {data.get('publicAddress') or 'N/D'}"}
+
 
 def status():
     import psutil
     golemsp = _binary("golemsp")
     ya_provider = _binary("ya-provider")
+    installed = bool(golemsp and ya_provider)
     proc = _provider_process()
-    running = proc is not None and (not hasattr(proc, "poll") or proc.poll() is None)
+    running = proc is not None
     exeunit = _exeunit_report()
-    wasm_registered = exeunit.get("available") and exeunit.get("returncode") == 0 and "wasmtime" in (exeunit.get("stdout") or "").lower()
-    preset_ok, offer_report, offer_message = _wasm_offer_gate() if wasm_registered else (False, {}, "Wasmtime ainda não está registrado.")
-    install_running = _INSTALL_PROCESS is not None and _INSTALL_PROCESS.poll() is None
+    wasm_registered = _has_wasmtime(exeunit)
+    preset_ok, offer_report, offer_message = _wasm_offer_gate() if wasm_registered else (False, {}, "ExeUnit Wasmtime não está registrado.")
+    install_code = _INSTALL_PROCESS.poll() if _INSTALL_PROCESS is not None else None
+    install_running = _INSTALL_PROCESS is not None and install_code is None
     enabled = os.environ.get("GOLEM_PROVIDER_ENABLED", "true").lower() in ("1", "true", "yes")
-    if install_running:
-        state, message = "installing", "Instalando e configurando o Provider oficial com oferta Wasmtime."
+    # O estado vem dos componentes reais; o processo do instalador só conta
+    # enquanto os binários ainda não existem.
+    if running:
+        if _golem_processes()["ya-provider"]:
+            state, message = "running", "Processos golemsp e ya-provider em execução. A conexão com a rede é verificada separadamente."
+        else:
+            state, message = "starting", "golemsp iniciado; aguardando o ya-provider subir. Acompanhe os logs."
     elif not enabled:
-        state, message = "disabled", "Provider desativado pela configuração."
-    elif not golemsp or not ya_provider:
-        state, message = "not_installed", "O Provider oficial ainda não está instalado. Use Instalar Provider WASM."
+        state, message = "disabled", "Provider desativado por GOLEM_PROVIDER_ENABLED."
+    elif not installed and install_running:
+        state, message = "installing", "Instalador oficial em execução; os binários ainda não estão disponíveis."
+    elif not installed and install_code not in (None, 0):
+        state, message = "install_failed", f"A instalação falhou (código {install_code}). Veja o log de instalação."
+    elif not installed:
+        missing = ", ".join(n for n, found in (("golemsp", golemsp), ("ya-provider", ya_provider)) if not found)
+        state, message = "not_installed", f"Binários ausentes: {missing}. Use Instalar / configurar WASM."
     elif not wasm_registered:
-        state, message = "wasm_runtime_missing", "Provider instalado, mas o ExeUnit Wasmtime não foi validado."
+        state, message = "wasm_runtime_missing", "Provider instalado, mas o runtime Wasmtime não está registrado (o VM Runtime não o substitui). Use Instalar / configurar WASM."
     elif not preset_ok:
-        state, message = "wasm_offer_not_active", offer_message
-    elif running:
-        state, message = "running", "Provider oficial em execução com preset Wasmtime ativo. Consulte os logs para confirmar tarefas e pagamentos."
+        state, message = "wasm_offer_not_active", offer_message + " Use Instalar / configurar WASM."
+    elif _LAST_ERROR:
+        state, message = "error", _LAST_ERROR
     else:
-        state, message = "ready", "Wasmtime registrado e oferta WASM ativa. O Provider está pronto para iniciar."
+        state, message = "ready", "Binários, Wasmtime e preset validados. O Provider está pronto para iniciar."
     try:
-        platform_info = {"system": __import__("platform").system(), "machine": __import__("platform").machine()}
+        import platform
+        platform_info = {"system": platform.system(), "machine": platform.machine()}
         cpu = psutil.cpu_percent(interval=0.1)
         memory = psutil.virtual_memory().percent
     except Exception:
         platform_info, cpu, memory = {}, None, None
     provider_status = _run([golemsp, "status"], timeout=15) if golemsp else {"available": False, "error": "golemsp ausente"}
+    for key in ("stdout", "stderr"):
+        if key in provider_status:
+            provider_status[key] = re.sub(r"\x1b\[[0-9;]*m", "", provider_status[key])
     status_text = (provider_status.get("stdout") or "") + "\n" + (provider_status.get("stderr") or "")
-    balance_match = re.search(r"amount\s*\(total\)\s+([0-9]+(?:\.[0-9]+)?)\s*GLM", status_text, re.I)
+    balance_match = re.search(r"amount\s*\(total\)\s+([0-9]+(?:\.[0-9]+)?)\s*t?GLM", status_text, re.I)
     active_tasks_match = re.search(r"last\s+1h\s+in\s+progress\s+([0-9]+)", status_text, re.I)
     processed_match = re.search(r"total\s+processed\s+([0-9]+)", status_text, re.I)
-    glm_balance = float(balance_match.group(1)) if balance_match else None
-    tasks_active = int(active_tasks_match.group(1)) if active_tasks_match else None
-    tasks_processed = int(processed_match.group(1)) if processed_match else None
     return {"state": state, "message": message, "provider_enabled": enabled,
-            "process_running": bool(running), "install_running": install_running,
+            "process_running": running, "install_running": install_running,
             "golemsp_found": bool(golemsp), "ya_provider_found": bool(ya_provider),
-            "wasmtime_registered": bool(wasm_registered), "wasm_offer_active": bool(preset_ok),
+            "wasmtime_registered": wasm_registered, "wasm_offer_active": bool(preset_ok),
             "runtime_message": offer_message, "runtime_report": offer_report or exeunit,
             "platform": platform_info, "cpu_percent": cpu, "memory_percent": memory,
+            "network": _network_status(state == "running"),
             "logs": _logs(), "install_logs": _logs(INSTALL_LOG, 80),
             "provider_status": provider_status,
-            "glm_earnings": glm_balance, "glm_earnings_note": "Saldo total real informado por golemsp status; N/D quando a CLI não fornece o campo.",
+            "glm_earnings": float(balance_match.group(1)) if balance_match else None,
+            "glm_earnings_note": "Saldo informado por golemsp status; N/D quando a CLI não fornece o campo.",
             "wallet_address": _wallet_from_settings(),
-            "tasks": tasks_active, "tasks_processed": tasks_processed,
+            "tasks": int(active_tasks_match.group(1)) if active_tasks_match else None,
+            "tasks_processed": int(processed_match.group(1)) if processed_match else None,
             "tasks_note": "Tarefas em andamento na última hora, conforme golemsp status; N/D quando indisponível."}
 
 
@@ -217,7 +319,9 @@ def install():
     global _INSTALL_PROCESS
     with LOCK:
         if _INSTALL_PROCESS is not None and _INSTALL_PROCESS.poll() is None:
-            return {"success": True, "message": "A instalação já está em andamento."}
+            if not (_binary("golemsp") and _binary("ya-provider")):
+                return {"success": True, "message": "A instalação já está em andamento."}
+            _kill_group(_INSTALL_PROCESS)  # instalador preso após copiar os binários
         GOLEM_DIR.mkdir(parents=True, exist_ok=True)
         script = Path(__file__).with_name("install_golem_wasm.sh")
         if not script.exists():
@@ -237,65 +341,78 @@ def install():
         except Exception as exc:
             log.close()
             return {"success": False, "error": f"Não foi possível iniciar a instalação: {exc}"}
+        log.close()
         return {"success": True, "message": "Instalação oficial iniciada. Acompanhe o log de instalação no painel.", "pid": _INSTALL_PROCESS.pid}
 
 
 def start():
-    global _PROCESS
+    global _PROCESS, _LAST_ERROR
     with LOCK:
         if os.environ.get("GOLEM_PROVIDER_ENABLED", "true").lower() not in ("1", "true", "yes"):
             return {"success": False, "error": "GOLEM_PROVIDER_ENABLED está desabilitado."}
-        current = status()
-        if current["state"] == "installing":
-            return {"success": False, "error": "A instalação ainda está em andamento."}
-        if not _binary("golemsp"):
-            return {"success": False, "error": "Provider oficial não instalado. Execute Instalar Provider WASM."}
+        if _provider_process() is not None:
+            return {"success": True, "message": "O processo do Provider já está em execução."}
+        # 1. binários oficiais
+        missing = [n for n in ("golemsp", "ya-provider", "yagna") if not _binary(n)]
+        if missing:
+            return {"success": False, "error": "Binários ausentes: " + ", ".join(missing) + ". Use Instalar / configurar WASM."}
+        golemsp = _binary("golemsp")
+        # 2. configuração
+        settings = _run([golemsp, "settings", "show"], timeout=20)
+        if settings.get("returncode") != 0:
+            detail = settings.get("stderr") or settings.get("stdout") or settings.get("error") or ""
+            return {"success": False, "error": "Configuração do Provider inválida: " + detail[-600:]}
+        # 3 e 4. Wasmtime e preset
         ok, report, message = _wasm_offer_gate()
         if not ok:
             return {"success": False, "error": message, "runtime_report": report}
-        running = _provider_process()
-        if running:
-            return {"success": True, "message": "Provider já está em execução."}
+        if _INSTALL_PROCESS is not None and _INSTALL_PROCESS.poll() is None:
+            _kill_group(_INSTALL_PROCESS)
+        _stop_processes()  # remove yagna/ya-provider órfãos de uma execução anterior
+        # 5 e 6. iniciar e conferir o resultado real
         GOLEM_DIR.mkdir(parents=True, exist_ok=True)
-        log = LOG_FILE.open("a", encoding="utf-8")
-        log.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] Iniciando Provider Golem com preset Wasmtime.\n")
-        log.flush()
         home, path = _path_env()
         env = os.environ.copy()
         env.update({"HOME": str(home), "PATH": path, "YA_PAYMENT_NETWORK_GROUP": "mainnet"})
+        _LAST_ERROR = None
         try:
-            _PROCESS = subprocess.Popen([_binary("golemsp"), "run", "--no-interactive"],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                cwd=str(GOLEM_DIR), env=env, start_new_session=True)
+            with LOG_FILE.open("a", encoding="utf-8") as log:
+                log.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] Iniciando Provider Golem com preset Wasmtime.\n")
+                log.flush()
+                _PROCESS = subprocess.Popen([golemsp, "run", "--no-interactive"],
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    cwd=str(GOLEM_DIR), env=env, start_new_session=True)
         except Exception as exc:
-            log.close()
             return {"success": False, "error": f"Falha ao iniciar Provider: {exc}"}
-        return {"success": True, "message": "Provider oficial iniciado com oferta Wasmtime.", "pid": _PROCESS.pid}
+        try:
+            code = _PROCESS.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            return {"success": True, "pid": _PROCESS.pid,
+                    "message": "Processo golemsp iniciado. Aguarde o estado 'running' e confira a conexão com a rede."}
+        _PROCESS = None
+        _LAST_ERROR = f"O Provider encerrou logo após iniciar (código {code}). " + _logs(lines=8)
+        _stop_processes()
+        return {"success": False, "error": _LAST_ERROR}
 
 
 def stop():
-    global _PROCESS
+    global _PROCESS, _LAST_ERROR
     with LOCK:
-        proc = _provider_process()
-        if proc is None:
+        if _PROCESS is None and not any(_golem_processes().values()):
             return {"success": True, "message": "Nenhum Provider ativo foi encontrado."}
         try:
             golemsp = _binary("golemsp")
             if golemsp:
                 _run([golemsp, "stop"], timeout=20)
-            if hasattr(proc, "is_running") and proc.is_running():
-                proc.terminate()
+            alive = _stop_processes()
+            if _PROCESS is not None:
                 try:
-                    proc.wait(timeout=10)
-                except Exception:
-                    proc.kill()
-            elif hasattr(proc, "poll") and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=10)
-                except Exception:
-                    proc.kill()
-            _PROCESS = None
-            return {"success": True, "message": "Comando oficial de parada enviado ao Provider."}
+                    _PROCESS.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    _kill_group(_PROCESS)
+            _PROCESS = _LAST_ERROR = None
+            if alive:
+                return {"success": False, "error": f"Processos ainda ativos: {alive}"}
+            return {"success": True, "message": "Provider interrompido."}
         except Exception as exc:
             return {"success": False, "error": f"Falha ao parar Provider: {exc}"}

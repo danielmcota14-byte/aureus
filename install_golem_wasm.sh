@@ -33,12 +33,27 @@ if ! command -v golemsp >/dev/null 2>&1 || ! command -v ya-provider >/dev/null 2
   fi
   # Responde yes ao aceite (somente após GOLEM_ACCEPT_TERMS=yes) e deny
   # ao envio opcional de estatísticas; demais perguntas usam os padrões.
-  printf 'yes\ndeny\n\n\n\n\n\n' | script -q -e -c "bash \"$installer\"" /dev/null
+  printf 'yes\ndeny\n\n\n\n\n\n' | timeout --foreground 900 script -q -e -c "bash \"$installer\"" /dev/null \
+    || echo "AVISO: o instalador oficial não terminou normalmente; verificando os binários instalados."
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
 command -v golemsp >/dev/null 2>&1 || { echo "ERRO: golemsp não foi instalado; veja o log acima." >&2; exit 1; }
 command -v ya-provider >/dev/null 2>&1 || { echo "ERRO: ya-provider não foi instalado; veja o log acima." >&2; exit 1; }
+
+# O VM Runtime não fornece o ExeUnit Wasmtime: instala o runtime WASI oficial se faltar.
+if ! ya-provider exe-unit list 2>/dev/null | grep -Eqi '^Name:[[:space:]]*wasmtime[[:space:]]*$'; then
+  echo "Instalando o runtime oficial ya-runtime-wasi v0.4.1..."
+  plugins="$HOME/.local/lib/yagna/plugins"
+  tmp="$(mktemp -d)"
+  curl -fsSL --max-time 300 -o "$tmp/wasi.tgz" \
+    https://github.com/golemfactory/ya-runtime-wasi/releases/download/v0.4.1/ya-runtime-wasi-linux-v0.4.1.tar.gz
+  echo "905126749e506813c4168b33195febedf5dc69cd722e29e482a44c849b6b494b  $tmp/wasi.tgz" | sha256sum -c -
+  tar -xzf "$tmp/wasi.tgz" -C "$tmp"
+  mkdir -p "$plugins"
+  cp "$tmp"/ya-runtime-wasi-linux-v0.4.1/ya-runtime-wasi* "$plugins"/
+  rm -rf "$tmp"
+fi
 
 EXEUNITS="$(ya-provider exe-unit list 2>&1)" || { echo "$EXEUNITS"; exit 1; }
 grep -qi wasmtime <<<"$EXEUNITS" || { echo "ERRO: o instalador não registrou o ExeUnit Wasmtime."; echo "$EXEUNITS"; exit 1; }
@@ -78,7 +93,7 @@ else
   echo "Oferta $WASM_PRESET já está ativa."
 fi
 ACTIVE="$(ya-provider preset active 2>&1)" || { echo "$ACTIVE"; exit 1; }
-grep -qi wasmtime <<<"$ACTIVE" || { echo "ERRO: preset Wasmtime não aparece entre os ativos."; echo "$ACTIVE"; exit 1; }
+grep -Fqx "$WASM_PRESET" <<<"$ACTIVE" || { echo "ERRO: preset Wasmtime não aparece entre os ativos."; echo "$ACTIVE"; exit 1; }
 
 echo "Configuração WASM concluída."
 echo "Rede de pagamentos: $YA_PAYMENT_NETWORK_GROUP"
