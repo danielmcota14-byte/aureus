@@ -17,7 +17,7 @@ h1{font-size:clamp(32px,6vw,54px);letter-spacing:-2px;margin:55px 0 8px}.sub{col
 .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}button{border:0;border-radius:11px;padding:12px 18px;font-weight:700;cursor:pointer;background:var(--orange);color:#1c1005}
 button.secondary{background:#292932;color:#eee;border:1px solid #3b3b46}button:disabled{opacity:.45;cursor:not-allowed}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#09090c;border:1px solid var(--line);padding:15px;border-radius:12px;color:#c4c4cc;max-height:300px;overflow:auto;font-size:12px}
-.note{font-size:13px;line-height:1.6;color:var(--muted)}.warning{border-color:#74451f;background:#20160f}.warning h2{color:#ffbd78;font-size:17px;margin:0 0 8px}
+.note{font-size:13px;line-height:1.6;color:var(--muted)}input{width:100%;background:#09090c;color:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit;margin-top:10px}button:focus,input:focus{outline:2px solid var(--orange);outline-offset:2px}.warning{border-color:#74451f;background:#20160f}.warning h2{color:#ffbd78;font-size:17px;margin:0 0 8px}
 @media(max-width:700px){.grid{grid-template-columns:1fr}.wide{grid-column:auto}h1{margin-top:38px}}
 </style></head>
 <body><main>
@@ -32,7 +32,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#09090c;border:1px so
 <section class="card"><div class="label">Runtime Wasmtime</div><div class="value" id="runtime">—</div></section>
 <section class="card"><div class="label">Saldo GLM</div><div class="value" id="glm">N/D</div><p class="note" id="glmnote">Sem fonte confirmada.</p></section>
 <section class="card"><div class="label">Tarefas ativas</div><div class="value" id="tasks">N/D</div></section>
-<section class="card wide warning"><h2 id="msgtitle">Verificação do ambiente</h2><p class="note" id="message">Carregando diagnóstico…</p><p class="note" id="platform"></p><div class="actions"><button id="install">Instalar / configurar WASM</button><button id="start">Iniciar Provider</button><button class="secondary" id="stop">Interromper</button><button class="secondary" id="refresh">Atualizar</button></div></section>
+<section class="card wide warning"><h2 id="msgtitle">Verificação do ambiente</h2><p class="note" id="message">Carregando diagnóstico…</p><p class="note" id="platform"></p><div class="actions"><button id="install">Instalar / configurar WASM</button><button id="start">Ativar Provider</button><button class="secondary" id="stop">Interromper</button><button class="secondary" id="refresh">Atualizar</button></div></section>
+<section class="card wide">
+<div class="label">Carteira de recebimento</div>
+<p class="note">Informe somente o endereço público da sua carteira Ethereum. Nunca cole chave privada ou frase-semente aqui.</p>
+<div class="note" id="walletCurrent">Endereço configurado: não identificado</div>
+<input id="walletAddress" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="0x..." aria-label="Endereço público Ethereum" maxlength="42">
+<div class="actions"><button id="saveWallet">Salvar carteira</button></div>
+<p class="note" id="walletMessage">A configuração será aplicada pela CLI oficial do Golem.</p>
+</section>
 <section class="card wide"><div class="label">Log de instalação do Provider oficial</div><pre id="installLogs">Aguardando instalação.</pre></section>
 <section class="card wide"><div class="label">Logs reais do processo</div><pre id="logs">Nenhum log disponível.</pre><p class="note">Os logs são armazenados no disco persistente configurado pelo Render quando o Provider é executado.</p></section>
 <section class="card wide"><div class="label">Diagnóstico do ExeUnit</div><pre id="runtimeReport">Aguardando…</pre></section>
@@ -58,12 +66,14 @@ async function refresh(){
   $('installLogs').textContent=d.install_logs||'Nenhum log de instalação.';
   $('runtimeReport').textContent=JSON.stringify(d.runtime_report||{},null,2);
   $('install').disabled=d.install_running;
-  $('start').disabled=d.state!=='ready';
+  $('walletCurrent').textContent='Endereço configurado: '+(d.wallet_address||'não configurado / não identificado');
+  $('start').disabled=d.install_running;
   $('stop').disabled=!d.process_running;
  }catch(e){$('message').textContent='Falha ao consultar o serviço: '+e}
 }
 async function action(which){const b=$(which);b.disabled=true;try{const r=await fetch('/api/golem/'+which,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();$('message').textContent=d.message||d.error||'Operação concluída';}catch(e){$('message').textContent=String(e)}await refresh()}
 $('install').onclick=()=>{if(confirm('Instalar o Provider oficial Golem e configurar a oferta Wasmtime na mainnet? A configuração padrão pode criar uma carteira local do Provider.'))action('install')};
 $('start').onclick=()=>action('start');$('stop').onclick=()=>action('stop');$('refresh').onclick=refresh;
+$('saveWallet').onclick=async()=>{const address=$('walletAddress').value.trim();$('saveWallet').disabled=true;$('walletMessage').textContent='Salvando pela CLI oficial…';try{const r=await fetch('/api/golem/wallet',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({address})});const d=await r.json();$('walletMessage').textContent=d.message||d.error||'Não foi possível configurar.';if(d.success)$('walletAddress').value='';}catch(e){$('walletMessage').textContent='Falha: '+e}finally{$('saveWallet').disabled=false;await refresh()}};
 refresh();setInterval(refresh,5000);
 </script></body></html>

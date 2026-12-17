@@ -205,13 +205,15 @@ class CookieIDEHandler(SimpleHTTPRequestHandler):
                 self.send_json({'success': False, 'error': 'Origem não permitida para esta rota.'}, 403)
                 return
 
-        if path in ('/api/golem/install', '/api/golem/start', '/api/golem/stop'):
+        if path in ('/api/golem/install', '/api/golem/start', '/api/golem/stop', '/api/golem/wallet'):
             try:
                 import golem_wasm
                 if path.endswith('/install'):
                     result = golem_wasm.install()
                 elif path.endswith('/start'):
                     result = golem_wasm.start()
+                elif path.endswith('/wallet'):
+                    result = golem_wasm.configure_wallet(data.get('address', ''))
                 else:
                     result = golem_wasm.stop()
                 self.send_json(result, 200 if result.get('success') else 409)

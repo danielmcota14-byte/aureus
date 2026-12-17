@@ -119,6 +119,46 @@ def _logs(path=LOG_FILE, lines=100):
         return ""
 
 
+
+def _wallet_from_settings():
+    binary = _binary("golemsp")
+    if not binary:
+        return None
+    result = _run([binary, "settings", "show"], timeout=15)
+    if result.get("returncode") != 0:
+        return None
+    text = (result.get("stdout") or "") + "\n" + (result.get("stderr") or "")
+    match = re.search(r"(?:account|wallet(?: address)?)\s*[:=]\s*(0x[0-9a-fA-F]{40})", text, re.I)
+    return match.group(1) if match else None
+
+
+def configure_wallet(address):
+    """Configura somente o endereço público de recebimento via CLI oficial."""
+    if not isinstance(address, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", address.strip()):
+        return {"success": False, "error": "Informe um endereço público Ethereum válido (0x + 40 caracteres hexadecimais)."}
+    binary = _binary("golemsp")
+    if not binary:
+        return {"success": False, "error": "Instale o Provider oficial antes de configurar a carteira."}
+    address = address.strip()
+    was_running = _provider_process() is not None
+    if was_running:
+        stopped = stop()
+        if not stopped.get("success"):
+            return stopped
+    result = _run([binary, "settings", "set", "--account", address], timeout=30)
+    if result.get("returncode") != 0:
+        return {"success": False, "error": "A CLI do Golem não conseguiu salvar o endereço.", "details": result}
+    saved = _wallet_from_settings()
+    if saved and saved.lower() != address.lower():
+        return {"success": False, "error": "A CLI não confirmou o endereço configurado."}
+    restarted = None
+    if was_running:
+        restarted = start()
+        if not restarted.get("success"):
+            return {"success": False, "error": "Endereço salvo, mas não foi possível reiniciar o Provider.", "wallet_address": saved or address, "restart": restarted}
+    return {"success": True, "message": "Endereço público de recebimento configurado pela CLI oficial do Golem.",
+            "wallet_address": saved or address, "restarted": was_running, "restart": restarted}
+
 def status():
     import psutil
     golemsp = _binary("golemsp")
@@ -167,6 +207,7 @@ def status():
             "logs": _logs(), "install_logs": _logs(INSTALL_LOG, 80),
             "provider_status": provider_status,
             "glm_earnings": glm_balance, "glm_earnings_note": "Saldo total real informado por golemsp status; N/D quando a CLI não fornece o campo.",
+            "wallet_address": _wallet_from_settings(),
             "tasks": tasks_active, "tasks_processed": tasks_processed,
             "tasks_note": "Tarefas em andamento na última hora, conforme golemsp status; N/D quando indisponível."}
 

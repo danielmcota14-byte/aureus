@@ -31,9 +31,9 @@ if ! command -v golemsp >/dev/null 2>&1 || ! command -v ya-provider >/dev/null 2
     echo "ERRO: utilitário 'script' (util-linux) é necessário para executar o instalador oficial com TTY." >&2
     exit 1
   fi
-  # Primeiro responde yes ao aceite; as linhas seguintes deixam as demais
-  # perguntas opcionais usarem seus valores padrão.
-  printf 'yes\n\n\n\n\n\n' | script -q -e -c "bash \"$installer\"" /dev/null
+  # Responde yes ao aceite (somente após GOLEM_ACCEPT_TERMS=yes) e deny
+  # ao envio opcional de estatísticas; demais perguntas usam os padrões.
+  printf 'yes\ndeny\n\n\n\n\n\n' | script -q -e -c "bash \"$installer\"" /dev/null
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
