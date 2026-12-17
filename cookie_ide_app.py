@@ -179,7 +179,7 @@ class CookieIDEHandler(SimpleHTTPRequestHandler):
                                           'clear_session': 'POST /api/session/clear'}})
             return
         if path in ('/', ''):
-            self.path = '/index1.html' if (BASE_DIR / 'index1.html').exists() else '/cookie_ide.html'
+            self.path = '/index1.html' if (BASE_DIR / 'index1.html').exists() else '/index.html'
         elif path.startswith('/api/'):
             self.send_json({'error': 'Método não suportado'}, 405)
             return
